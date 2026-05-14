@@ -220,22 +220,37 @@ namespace NinjaTrader.NinjaScript.AddOns.LB
         /// from the training set itself. These statistics are stored in
         /// FeatureMean/FeatureStd and applied automatically during
         /// classification of future inputs.
+        ///
+        /// Before standardization, each feature column is winsorized to its
+        /// [outlierClipPct, 1 - outlierClipPct] empirical percentile range.
+        /// Without this, a handful of extreme training bars can capture an
+        /// entire component with near-degenerate covariance, producing a
+        /// regime that never fires out-of-sample (P(regime) = 0 on normal
+        /// bars). The winsorized data drives both the stored standardization
+        /// stats and the EM fit, so neither is dominated by outliers and the
+        /// three components split the bulk of the distribution. Pass
+        /// outlierClipPct &lt;= 0 to disable. Clipping affects training only;
+        /// frozen parameters classify raw (unclipped) inputs as before.
         /// </summary>
         public bool Fit(double[][] data, int maxIter = 100, double tol = 1e-4,
-                        int restarts = 4, double regularization = 1e-4)
+                        int restarts = 4, double regularization = 1e-4,
+                        double outlierClipPct = 0.01)
         {
             int n = data.Length;
             if (n < Math.Max(30, 3 * Dimension)) return false;
 
-            // ----- Compute and store standardization stats from training data -----
+            // ----- Winsorize training features to tame outlier leverage -----
+            double[][] clipped = WinsorizeColumns(data, outlierClipPct);
+
+            // ----- Compute and store standardization stats from clipped data -----
             for (int j = 0; j < Dimension; j++) { FeatureMean[j] = 0; FeatureStd[j] = 0; }
             for (int i = 0; i < n; i++)
-                for (int j = 0; j < Dimension; j++) FeatureMean[j] += data[i][j];
+                for (int j = 0; j < Dimension; j++) FeatureMean[j] += clipped[i][j];
             for (int j = 0; j < Dimension; j++) FeatureMean[j] /= n;
             for (int i = 0; i < n; i++)
                 for (int j = 0; j < Dimension; j++)
                 {
-                    double d = data[i][j] - FeatureMean[j];
+                    double d = clipped[i][j] - FeatureMean[j];
                     FeatureStd[j] += d * d;
                 }
             for (int j = 0; j < Dimension; j++)
@@ -244,13 +259,13 @@ namespace NinjaTrader.NinjaScript.AddOns.LB
                 if (FeatureStd[j] < 1e-12) FeatureStd[j] = 1.0; // degenerate feature
             }
 
-            // ----- Build standardized copy of training data -----
+            // ----- Build standardized copy of clipped training data -----
             double[][] standardized = new double[n][];
             for (int i = 0; i < n; i++)
             {
                 standardized[i] = new double[Dimension];
                 for (int j = 0; j < Dimension; j++)
-                    standardized[i][j] = (data[i][j] - FeatureMean[j]) / FeatureStd[j];
+                    standardized[i][j] = (clipped[i][j] - FeatureMean[j]) / FeatureStd[j];
             }
 
             double bestLL = double.NegativeInfinity;
@@ -483,6 +498,53 @@ namespace NinjaTrader.NinjaScript.AddOns.LB
             for (int a = 0; a < d; a++)
                 for (int b = 0; b < d; b++) cov[a][b] /= denom;
             return cov;
+        }
+
+        /// <summary>
+        /// Per-dimension winsorization: clip each feature column to its
+        /// [p, 1 - p] empirical percentile range. Returns a new array; the
+        /// input is not modified. p &lt;= 0 (or too few rows) disables
+        /// clipping and returns an unmodified copy.
+        /// </summary>
+        private double[][] WinsorizeColumns(double[][] data, double p)
+        {
+            int n = data.Length;
+            double[][] outp = new double[n][];
+            for (int i = 0; i < n; i++) outp[i] = (double[])data[i].Clone();
+            if (p <= 0 || n < 5) return outp;
+
+            double[] col = new double[n];
+            for (int j = 0; j < Dimension; j++)
+            {
+                for (int i = 0; i < n; i++) col[i] = data[i][j];
+                Array.Sort(col);
+                double lo = Percentile(col, p);
+                double hi = Percentile(col, 1.0 - p);
+                if (hi <= lo) continue; // degenerate column, leave as-is
+                for (int i = 0; i < n; i++)
+                {
+                    if (outp[i][j] < lo)      outp[i][j] = lo;
+                    else if (outp[i][j] > hi) outp[i][j] = hi;
+                }
+            }
+            return outp;
+        }
+
+        /// <summary>
+        /// Linear-interpolated quantile of an already-sorted array.
+        /// </summary>
+        private static double Percentile(double[] sorted, double q)
+        {
+            int n = sorted.Length;
+            if (n == 0) return 0;
+            if (q <= 0) return sorted[0];
+            if (q >= 1) return sorted[n - 1];
+            double pos = q * (n - 1);
+            int lo = (int)Math.Floor(pos);
+            int hi = (int)Math.Ceiling(pos);
+            if (lo == hi) return sorted[lo];
+            double frac = pos - lo;
+            return sorted[lo] * (1.0 - frac) + sorted[hi] * frac;
         }
 
         /// <summary>

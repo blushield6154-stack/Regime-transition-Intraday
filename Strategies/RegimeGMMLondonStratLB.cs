@@ -183,6 +183,7 @@ namespace NinjaTrader.NinjaScript.Strategies.LB
                 EMRestarts            = 4;
                 EMRegularization      = 1e-4;
                 RandomSeed            = 42;
+                EMOutlierClipPct      = 0.01;  // winsorize training features to [1%, 99%]
 
                 // ---- fixed-params (freeze-the-model workflow) ----
                 UseFixedParameters    = false;
@@ -384,7 +385,7 @@ namespace NinjaTrader.NinjaScript.Strategies.LB
             {
                 bool ok = gmm.Fit(
                     trainingBuffer.ToArray(),
-                    EMMaxIter, 1e-4, EMRestarts, EMRegularization);
+                    EMMaxIter, 1e-4, EMRestarts, EMRegularization, EMOutlierClipPct);
                 if (ok)
                 {
                     gmm.LabelByFeatureMean(RegimeFeatureEngineLB.IDX_LOG_RETURN);
@@ -823,6 +824,8 @@ namespace NinjaTrader.NinjaScript.Strategies.LB
         public double EMRegularization { get; set; }
         [NinjaScriptProperty, Display(Name = "Random seed", Order = 7, GroupName = "7. GMM training")]
         public int RandomSeed { get; set; }
+        [NinjaScriptProperty, Range(0.0, 0.2), Display(Name = "EM outlier clip pct (0=off)", Order = 8, GroupName = "7. GMM training")]
+        public double EMOutlierClipPct { get; set; }
 
         // ---- fixed-params freeze workflow ----
         [NinjaScriptProperty, Display(Name = "Use fixed parameters", Order = 1, GroupName = "8. Parameters file")]
